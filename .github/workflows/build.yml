@@ -1,0 +1,80 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compiler le serveur et tester de bout en bout
+        run: |
+          brew list jpeg-turbo >/dev/null 2>&1 || brew install jpeg-turbo
+          set -o pipefail
+          tests/run.sh 2>&1 | tee mac.log
+      - name: Montrer les erreurs
+        if: failure()
+        run: grep -E "error|ECHEC|warning: unre" mac.log | head -20 | while read -r l; do echo "::error::$l"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: mac/stream3ds-mac
+
+  3ds:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer les outils
+        run: |
+          apt-get update
+          apt-get install -y wget unzip qrencode
+          dkp-pacman -Sy --noconfirm --needed 3ds-libjpeg-turbo
+          wget -q https://github.com/diasurgical/bannertool/releases/download/1.2.0/bannertool.zip
+          unzip -j bannertool.zip "linux-x86_64/bannertool" -d /opt/devkitpro/tools/bin
+          wget -q https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18/makerom-v0.18-ubuntu_x86_64.zip
+          unzip -o makerom-v0.18-ubuntu_x86_64.zip makerom -d /opt/devkitpro/tools/bin
+          chmod a+x /opt/devkitpro/tools/bin/makerom /opt/devkitpro/tools/bin/bannertool
+      - name: Compiler le .3dsx et le .cia
+        shell: bash
+        run: |
+          set -o pipefail
+          (make && make cia) 2>&1 | tee 3ds.log
+      - name: Montrer les erreurs
+        if: failure()
+        shell: bash
+        run: grep -E "error|undefined|ERROR" 3ds.log | head -20 | while read -r l; do echo "::error::$l"; done
+      - name: Generer le QR code du .cia
+        run: |
+          qrencode -s 8 -m 4 -o Stream3DS-qr.png \
+            "https://github.com/${{ github.repository }}/releases/download/latest/Stream3DS.cia"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 3ds
+          path: |
+            Stream3DS.3dsx
+            Stream3DS.cia
+            Stream3DS-qr.png
+
+  release:
+    needs: [mac, 3ds]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Stream3DS (derniere version)
+          files: |
+            Stream3DS.cia
+            Stream3DS.3dsx
+            Stream3DS-qr.png
+            stream3ds-mac

@@ -1,0 +1,9 @@
+build/
+*.elf
+*.3dsx
+*.cia
+*.smdh
+mac/stream3ds-mac
+client_test
+server.log
+*.ppm

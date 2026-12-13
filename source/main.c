@@ -24,7 +24,8 @@
 
 /* ---------- reglages ---------- */
 
-static struct { char ip[32]; int code, quality, swap; } cfg = { "", -1, 1, 0 };
+static struct { char ip[32]; int code, quality, swap, zoom; } cfg = { "", -1, 1, 0, 0 };
+static const char *ZOOM_NAMES[3] = { "ZOOM x1", "ZOOM x2", "ZOOM MAX" };
 static const char *QUALITY_NAMES[3] = { "RAPIDE", "EQUILIBRE", "NET" };
 
 static void cfg_load(void) {
@@ -37,6 +38,7 @@ static void cfg_load(void) {
         else if (!strncmp(line, "code=", 5)) cfg.code = atoi(line + 5);
         else if (!strncmp(line, "quality=", 8)) cfg.quality = atoi(line + 8) % 3;
         else if (!strncmp(line, "swap=", 5)) cfg.swap = atoi(line + 5) & 1;
+        else if (!strncmp(line, "zoom=", 5)) cfg.zoom = atoi(line + 5) % 3;
     }
     fclose(f);
 }
@@ -45,7 +47,7 @@ static void cfg_save(void) {
     mkdir("sdmc:/3ds", 0777);
     FILE *f = fopen(CFG_FILE, "w");
     if (!f) return;
-    fprintf(f, "ip=%s\ncode=%d\nquality=%d\nswap=%d\n", cfg.ip, cfg.code, cfg.quality, cfg.swap);
+    fprintf(f, "ip=%s\ncode=%d\nquality=%d\nswap=%d\nzoom=%d\n", cfg.ip, cfg.code, cfg.quality, cfg.swap, cfg.zoom);
     fclose(f);
 }
 
@@ -107,6 +109,7 @@ static volatile bool denied, wantKeyboard, wantQuit, inputPaused, uiDirty;
 static volatile u64 lastRx;
 static volatile int pingMs = -1, refreshCount;
 static volatile bool mouseMode;
+static volatile int macFlags = -1;       // bit0 : le Mac autorise souris et clavier
 static volatile int stickX, stickY;
 static volatile u32 touchHeld;         // boutons tactiles enfonces (pour l'affichage)
 
@@ -128,7 +131,7 @@ static void send_hello(void) {
     uint8_t p[8];
     s3_header(p, MSG_HELLO);
     put16(p + 4, cfg.code);
-    p[6] = cfg.quality;
+    p[6] = cfg.quality | (cfg.zoom << 4);
     p[7] = refreshCount;
     net_send_to(p, 8, &server);
 }
@@ -140,10 +143,16 @@ static void net_thread(void *arg) {
     struct sockaddr_in from;
     u64 lastHello = 0, lastPing = 0, lastChunk = 0;
     u32 doneId = 0, nackedId = 0;
+    int sentView = -1;
 
     while (running) {
         u64 now = osGetTime();
-        if (now - lastHello > (token ? 1000 : 300)) { send_hello(); lastHello = now; }
+        int view = cfg.quality | (cfg.zoom << 4);
+        if (view != sentView || now - lastHello > (token ? 1000 : 300)) {
+            send_hello();
+            sentView = view;
+            lastHello = now;
+        }
         if (token && now - lastPing > 500) { send_id(MSG_PING, (u32)now); lastPing = now; }
 
         int n, budget = 64;
@@ -153,7 +162,11 @@ static void net_thread(void *arg) {
             lastRx = osGetTime();
             switch (pkt[2]) {
             case MSG_WELCOME:
-                if (n >= 8) { if (token != get32(pkt + 4)) uiDirty = true; token = get32(pkt + 4); }
+                if (n >= 9) {
+                    if (token != get32(pkt + 4) || macFlags != pkt[8]) uiDirty = true;
+                    token = get32(pkt + 4);
+                    macFlags = pkt[8];
+                }
                 break;
             case MSG_DENIED:
                 denied = true;
@@ -207,9 +220,10 @@ static const Btn BTNS[] = {
 #define NBTN (int)(sizeof BTNS / sizeof BTNS[0])
 
 static const Btn B_MODE    = {   2, 140,  76, 54, 0, 0, 0, 0 };
-static const Btn B_QUALITY = {   2, 202, 104, 36, 0, 0, 0, 0 };
-static const Btn B_KEYB    = { 108, 202, 104, 36, 0, 0, 0, 0 };
-static const Btn B_SWAP    = { 214, 202, 104, 36, 0, 0, 0, 0 };
+static const Btn B_QUALITY = {   2, 202, 76, 36, 0, 0, 0, 0 };
+static const Btn B_ZOOM    = {  82, 202, 76, 36, 0, 0, 0, 0 };
+static const Btn B_KEYB    = { 162, 202, 76, 36, 0, 0, 0, 0 };
+static const Btn B_SWAP    = { 242, 202, 76, 36, 0, 0, 0, 0 };
 
 static bool inside(const Btn *b, int x, int y) {
     return x >= b->x && x < b->x + b->w && y >= b->y && y < b->y + b->h;
@@ -248,6 +262,7 @@ static void input_thread(void *arg) {
                 for (int i = 0; i < NBTN; i++) if (inside(&BTNS[i], t.px, t.py)) zone = i;
                 if (inside(&B_MODE, t.px, t.py))    { mouseMode = !mouseMode; uiDirty = true; }
                 if (inside(&B_QUALITY, t.px, t.py)) { cfg.quality = (cfg.quality + 1) % 3; uiDirty = true; }
+                if (inside(&B_ZOOM, t.px, t.py))    { cfg.zoom = (cfg.zoom + 1) % 3; uiDirty = true; }
                 if (inside(&B_KEYB, t.px, t.py))    wantKeyboard = true;
                 if (inside(&B_SWAP, t.px, t.py))    { cfg.swap ^= 1; uiDirty = true; }
             }
@@ -353,6 +368,10 @@ static void draw_ui(int fps) {
     if (!token) snprintf(s, sizeof s, "Connexion a %s ...", cfg.ip);
     else snprintf(s, sizeof s, "%2d images/s   ping %d ms", fps, pingMs);
     text(8, 7, s, RGB(150, 220, 160));
+    if (token && macFlags >= 0 && !(macFlags & 1)) {
+        rect(0, 0, 320, 22, RGB(200, 40, 40));
+        text(8, 7, "MAC : active Terminal / Accessibilite", RGB(255, 255, 255));
+    }
 
     disc(STICK_CX, STICK_CY, STICK_R, RGB(34, 38, 48));
     disc(STICK_CX + stickX * (STICK_R - 22) / 100, STICK_CY + stickY * (STICK_R - 22) / 100, 22,
@@ -364,8 +383,9 @@ static void draw_ui(int fps) {
     }
     button(&B_MODE, mouseMode ? "SOURIS" : "MANETTE", mouseMode);
     button(&B_QUALITY, QUALITY_NAMES[cfg.quality], false);
+    button(&B_ZOOM, ZOOM_NAMES[cfg.zoom], cfg.zoom);
     button(&B_KEYB, "CLAVIER", false);
-    button(&B_SWAP, cfg.swap ? "L/R = ZL/ZR" : "L/R = L/R", cfg.swap);
+    button(&B_SWAP, cfg.swap ? "L=ZL" : "L=L", cfg.swap);
 
     u16 *fb = (u16 *)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
     memcpy(fb, ui, sizeof ui);
@@ -438,6 +458,7 @@ static const char *stream(void) {
     token = 0;
     denied = wantKeyboard = wantQuit = inputPaused = readyFull = false;
     pingMs = -1;
+    macFlags = -1;
     lastRx = osGetTime();
     memset(&reasm, 0, sizeof reasm);
     LightEvent_Init(&readyEvent, RESET_ONESHOT);

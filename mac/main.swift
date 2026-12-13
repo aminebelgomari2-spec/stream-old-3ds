@@ -13,6 +13,14 @@ if let i = arguments.firstIndex(of: "--code"), i + 1 < arguments.count, let c = 
 let injector = InputInjector(config: config, dryRun: testMode)
 let aspect = testMode ? 1.6 : ScreenCapture.displayAspect()
 let server = Server(config: config, input: injector, aspect: aspect)
+if !testMode {
+    server.canControl = { AXIsProcessTrusted() }
+    server.cursor = {
+        let b = CGDisplayBounds(CGMainDisplayID())
+        let p = CGEvent(source: nil)?.location ?? CGPoint(x: b.midX, y: b.midY)
+        return (min(1, max(0, Double((p.x - b.minX) / b.width))), min(1, max(0, Double((p.y - b.minY) / b.height))))
+    }
+}
 
 // Mire : quatre quarts de couleur + un carre blanc qui se deplace
 func testPicture(_ w: Int, _ h: Int, _ step: Int) -> Picture {
@@ -22,6 +30,7 @@ func testPicture(_ w: Int, _ h: Int, _ step: Int) -> Picture {
         for x in 0..<w {
             var c = colors[(y >= h / 2 ? 2 : 0) + (x >= w / 2 ? 1 : 0)]
             let sx = (step * 4) % (w - 16)
+            if x >= w / 2 && x < w / 2 + 40 && y >= h / 2 && y < h / 2 + 40 { c = [0, 255, 255, 255] }
             if x >= sx && x < sx + 16 && y >= 8 && y < 24 { c = [255, 255, 255, 255] }
             for k in 0..<4 { p.pixels[(y * w + x) * 4 + k] = c[k] }
         }
@@ -58,7 +67,7 @@ interrupt.setEventHandler { injector.releaseAll(); exit(0) }
 interrupt.resume()
 
 if testMode {
-    let size = server.captureSize(1)
+    let size = (1440, 900)
     var step = 0
     server.start()
     testTimer = DispatchSource.makeTimerSource(queue: server.queue)
@@ -89,7 +98,9 @@ if testMode {
     }
     let cap = ScreenCapture(queue: server.queue) { server.submit($0) }
     capture = cap
-    let size = server.captureSize(1)
+    // capture en "points" : necessaire pour zoomer en restant net
+    let bounds = CGDisplayBounds(CGMainDisplayID())
+    let size = (Int(bounds.width), Int(bounds.height))
     Task {
         do {
             try await cap.start(width: size.0, height: size.1)

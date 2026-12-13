@@ -126,6 +126,15 @@ int main(void) {
     pump(2.0);
     check_picture("rapide.ppm");
 
+    expect(215, 135, 128, 128, 128);    // sans zoom le repere jaune est tout petit
+
+    memset(fb, 0, sizeof fb);
+    frames = bytes = 0;
+    hello(4321, 1 | (2 << 4), 0);       // ZOOM MAX : 1 pixel pour 1 point
+    pump(2.0);
+    check_picture("zoom.ppm");
+    expect(215, 135, 255, 255, 0);
+
     input(1, 1u << BT_A, 0, 0);
     pump(0.1);
     input(2, 0, 100, 0);

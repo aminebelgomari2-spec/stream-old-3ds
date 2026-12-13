@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 private enum Msg {
@@ -9,7 +10,10 @@ private enum Msg {
 
 private let port: UInt16 = 47300
 private let chunkSize = 1400 - 12
-private let refineQuality = 82
+private let refineQuality = 90
+// qualite JPEG minimale et maximale pour RAPIDE, EQUILIBRE, NET
+private let minQuality = [35, 48, 65]
+private let maxQuality = [65, 75, 88]
 
 private func le16(_ v: Int) -> [UInt8] { [UInt8(truncatingIfNeeded: v), UInt8(truncatingIfNeeded: v >> 8)] }
 private func le32(_ v: UInt32) -> [UInt8] { le16(Int(v & 0xFFFF)) + le16(Int(v >> 16)) }
@@ -24,6 +28,7 @@ private struct Client {
     var token: UInt32
     var lastSeen: Date
     var quality: Int
+    var zoom: Int = 0
     var refresh: UInt8
     var inputSeq: UInt32 = 0
     var textSeq: UInt32 = 0
@@ -53,6 +58,12 @@ final class Server {
     private var inFlight: (id: UInt32, blocks: [Int], at: Date)?
     private var unconfirmed: [UInt32: [Int]] = [:]
     private var jpegQuality = 55
+    private var origin = (x: 0, y: 0)                    // coin de la zone zoomee
+    private var gotCommand = false
+    private var lastHint = Date.distantPast
+    // position du curseur, de 0 a 1 (remplacee en mode essai)
+    var cursor: () -> (Double, Double) = { (0.5, 0.5) }
+    var canControl: () -> Bool = { true }
     private var failures: [UInt32: (count: Int, since: Date)] = [:]
     private var lastTick = Date()
     private var lastInput = Date()
@@ -117,27 +128,57 @@ final class Server {
         pump()
     }
 
-    // en mode RAPIDE on divise l'image par deux (moyenne de 2x2 pixels)
+    // Fabrique l'image envoyee : tout l'ecran, ou une zone autour du curseur (zoom).
+    // La taille envoyee ne change pas avec le zoom : la latence reste la meme.
     private func rescale() {
         guard let f = full else { return }
         changed = true
-        if client?.quality != 0 { latest = f; return }
-        var h = Picture(width: f.width / 2, height: f.height / 2)
-        f.pixels.withUnsafeBufferPointer { a in
-            h.pixels.withUnsafeMutableBufferPointer { o in
-                for y in 0..<h.height {
-                    for x in 0..<h.width {
-                        let s = (y * 2 * f.width + x * 2) * 4, d = (y * h.width + x) * 4
-                        for k in 0..<4 {
-                            let sum = Int(a[s + k]) + Int(a[s + 4 + k])
-                                + Int(a[s + f.width * 4 + k]) + Int(a[s + f.width * 4 + 4 + k])
-                            o[d + k] = UInt8((sum + 2) / 4)
-                        }
+        let quality = client?.quality ?? 1, zoom = client?.zoom ?? 0
+        let l = layout(quality)
+        let outW = l.w / l.scale, outH = l.h / l.scale
+        let base = layout(1)                       // taille "plein ecran" de reference
+        // zone de l'ecran a montrer, en pixels de la capture
+        var cropW = f.width, cropH = f.height
+        if zoom == 1 {
+            cropW = min(f.width, max(base.w, f.width / 2))
+            cropH = min(f.height, max(base.h, f.height / 2))
+        } else if zoom == 2 {
+            cropW = min(f.width, base.w)           // 1 pixel 3DS = 1 point du Mac
+            cropH = min(f.height, base.h)
+        }
+        // la zone ne bouge que lorsque le curseur approche du bord
+        let c = cursor()
+        func follow(_ old: Int, _ pos: Double, _ crop: Int, _ total: Int) -> Int {
+            let p = Int(pos * Double(total)), margin = crop / 5
+            var o = old
+            if p < o + margin { o = p - margin }
+            if p > o + crop - margin { o = p - crop + margin }
+            return max(0, min(total - crop, o))
+        }
+        origin = (follow(origin.x, c.0, cropW, f.width), follow(origin.y, c.1, cropH, f.height))
+        latest = scaled(f, x: origin.x, y: origin.y, w: cropW, h: cropH, outW: outW, outH: outH)
+    }
+
+    private func scaled(_ f: Picture, x: Int, y: Int, w: Int, h: Int, outW: Int, outH: Int) -> Picture {
+        if x == 0 && y == 0 && w == f.width && h == f.height && w == outW && h == outH { return f }
+        var out = Picture(width: outW, height: outH)
+        f.pixels.withUnsafeBytes { src in
+            out.pixels.withUnsafeMutableBytes { dst in
+                let start = src.baseAddress! + (y * f.width + x) * 4
+                if w == outW && h == outH {
+                    for row in 0..<h {
+                        memcpy(dst.baseAddress! + row * outW * 4, start + row * f.width * 4, w * 4)
                     }
+                    return
                 }
+                var a = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: start),
+                                      height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: f.width * 4)
+                var b = vImage_Buffer(data: dst.baseAddress!, height: vImagePixelCount(outH),
+                                      width: vImagePixelCount(outW), rowBytes: outW * 4)
+                vImageScale_ARGB8888(&a, &b, nil, vImage_Flags(kvImageEdgeExtend))
             }
         }
-        latest = h
+        return out
     }
 
     // MARK: - reception
@@ -188,7 +229,8 @@ final class Server {
         switch type {
         case Msg.input where p.count >= 24:
             let seq = rd32(p, 8)
-            if seq <= c.inputSeq { return }    // paquet en retard
+            // paquet en retard (un grand retour en arriere = la 3DS a redemarre)
+            if seq <= c.inputSeq && c.inputSeq - seq < 100 { return }
             client?.inputSeq = seq
             func axis(_ v: Int, _ full: Double) -> Double {
                 let x = max(-1, min(1, Double(v) / full))
@@ -202,6 +244,17 @@ final class Server {
             s.sy = axis(Int(Int8(bitPattern: p[21])), 100)
             s.mouseMode = p[22] != 0
             lastInput = Date()
+            if s.buttons != 0 || s.sx != 0 || s.sy != 0 || s.cx != 0 || s.cy != 0 {
+                if !gotCommand { gotCommand = true; print("Commandes de la 3DS bien recues.") }
+                if !canControl() && Date().timeIntervalSince(lastHint) > 5 {
+                    lastHint = Date()
+                    print("""
+                    !!! La 3DS envoie des commandes mais macOS les bloque.
+                        Reglages Systeme > Confidentialite et securite > Accessibilite : active Terminal
+                        (s'il est deja coche : retire-le avec -, ajoute-le avec +), puis relance.
+                    """)
+                }
+            }
             input.apply(s)
         case Msg.ack where p.count >= 12:
             let id = rd32(p, 8)
@@ -237,13 +290,15 @@ final class Server {
             return
         }
         failures[ip] = nil
-        let quality = min(2, Int(p[6]))
+        let quality = min(2, Int(p[6] & 15))
+        let zoom = min(2, Int(p[6] >> 4))
         var isNew = true
         if let c = client, c.address.sin_addr.s_addr == ip { isNew = false }
         if isNew {
             input.releaseAll()
             client = Client(address: from, token: UInt32.random(in: 1...UInt32.max), lastSeen: Date(),
-                            quality: quality, refresh: p[7])
+                            quality: quality, zoom: zoom, refresh: p[7])
+            gotCommand = false
             print("3DS connectee : \(String(cString: inet_ntoa(from.sin_addr)))")
             reset(quality)
         } else {
@@ -252,10 +307,14 @@ final class Server {
             if client?.quality != quality || client?.refresh != p[7] {
                 client?.quality = quality
                 client?.refresh = p[7]
+                client?.zoom = zoom
                 reset(quality)
+            } else if client?.zoom != zoom {
+                client?.zoom = zoom
+                rescale()
             }
         }
-        send(header(Msg.welcome) + le32(client!.token) + hostName, from)
+        send(header(Msg.welcome) + le32(client!.token) + [canControl() ? 1 : 0] + hostName, from)
         pump()
     }
 
@@ -281,7 +340,7 @@ final class Server {
     private func lost(_ id: UInt32) {
         guard let blocks = unconfirmed.removeValue(forKey: id) else { return }
         for b in blocks where b < force.count { force[b] = true }
-        jpegQuality = max(25, jpegQuality - 4)
+        jpegQuality = max(minQuality[client?.quality ?? 1], jpegQuality - 4)
         if inFlight?.id == id { inFlight = nil; pump() }
     }
 
@@ -315,7 +374,7 @@ final class Server {
             for i in 0..<(cols * rows) where force[i] || differs(pic, i % cols, i / cols) { blocks.append(i) }
             changed = false
         }
-        var quality = jpegQuality
+        var quality = min(maxQuality[c.quality], max(minQuality[c.quality], jpegQuality))
         if !blocks.isEmpty {
             lastChange = Date()
         } else {
@@ -344,7 +403,7 @@ final class Server {
             for b in g { body += le16(b) }
             body += jpg
         }
-        if body.count > 192 * 1024 { jpegQuality = 25; changed = true; return }
+        if body.count > 192 * 1024 { jpegQuality = minQuality[c.quality]; changed = true; return }
 
         frameId &+= 1
         let count = (body.count + chunkSize - 1) / chunkSize
@@ -363,9 +422,9 @@ final class Server {
 
         // qualite ajustee pour garder les images petites (= rapides)
         if blocks.count > cols * rows / 3 && quality != refineQuality {
-            let target = [7_000, 14_000, 28_000][c.quality]
-            if body.count > target { jpegQuality = max(25, jpegQuality - 5) }
-            else if body.count < target * 7 / 10 { jpegQuality = min([60, 65, 80][c.quality], jpegQuality + 3) }
+            let target = [8_000, 17_000, 34_000][c.quality]
+            if body.count > target { jpegQuality = max(minQuality[c.quality], quality - 5) }
+            else if body.count < target * 7 / 10 { jpegQuality = min(maxQuality[c.quality], quality + 3) }
         }
     }
 

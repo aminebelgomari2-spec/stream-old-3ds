@@ -16,4 +16,5 @@ cat server.log
 grep -q "TOUCHE space bas" server.log
 grep -q "TOUCHE space haut" server.log
 grep -q "^SOURIS " server.log
+grep -q "Commandes de la 3DS bien recues" server.log
 echo "OK : images, code, touches et souris"

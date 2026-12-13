@@ -50,11 +50,16 @@ Bouton **MANETTE / SOURIS** en bas à gauche de l'écran tactile.
 | MENU / ENTRÉE (tactile) | Entrée | Entrée |
 
 - **CLAVIER** : tape un texte avec le clavier de la 3DS, il est écrit sur le Mac.
-- **L/R = ZL/ZR** : les gâchettes L et R deviennent ZL et ZR.
+- **L=L / L=ZL** : avec L=ZL, les gâchettes L et R deviennent ZL et ZR.
+- **ZOOM x1 / x2 / MAX** : agrandit la zone autour du curseur pour pouvoir lire. MAX est le plus lisible. Le zoom ne change pas la taille des images envoyées.
 - **RAPIDE / ÉQUILIBRÉ / NET** : RAPIDE (demi-résolution) pour les jeux, NET pour lire du texte.
 - **START + SELECT pendant 1 s** : revenir au menu.
 
 Pour changer les touches et la vitesse de la souris : modifie `~/.stream3ds.json` sur le Mac puis relance le serveur.
+
+## Les boutons ne font rien ?
+
+C'est presque toujours l'autorisation **Accessibilité** du Mac : la 3DS affiche alors un bandeau rouge. Active **Terminal** dans Réglages Système → Confidentialité et sécurité → Accessibilité (s'il est déjà coché, retire-le avec **−** puis ajoute-le avec **+**), quitte Terminal avec Cmd+Q et relance.
 
 ## Moins de latence
 

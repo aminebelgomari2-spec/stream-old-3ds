@@ -33,14 +33,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Installer les outils
+        shell: bash
         run: |
-          apt-get update
-          apt-get install -y wget unzip qrencode
-          dkp-pacman -Sy --noconfirm --needed 3ds-libjpeg-turbo
-          wget -q https://github.com/diasurgical/bannertool/releases/download/1.2.0/bannertool.zip
+          # les serveurs de telechargement echouent parfois : on reessaie
+          retry() { for n in 1 2 3 4 5; do "$@" && return 0; echo "::warning::essai $n rate : $*"; sleep 20; done; return 1; }
+          retry apt-get update
+          retry apt-get install -y wget unzip qrencode
+          dkp-pacman -Q 3ds-libjpeg-turbo || retry dkp-pacman -Sy --noconfirm --needed 3ds-libjpeg-turbo
+          retry wget -q -O bannertool.zip https://github.com/diasurgical/bannertool/releases/download/1.2.0/bannertool.zip
           unzip -j bannertool.zip "linux-x86_64/bannertool" -d /opt/devkitpro/tools/bin
-          wget -q https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18/makerom-v0.18-ubuntu_x86_64.zip
-          unzip -o makerom-v0.18-ubuntu_x86_64.zip makerom -d /opt/devkitpro/tools/bin
+          retry wget -q -O makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18/makerom-v0.18-ubuntu_x86_64.zip
+          unzip -o makerom.zip makerom -d /opt/devkitpro/tools/bin
           chmod a+x /opt/devkitpro/tools/bin/makerom /opt/devkitpro/tools/bin/bannertool
       - name: Compiler le .3dsx et le .cia
         shell: bash

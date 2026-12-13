@@ -59,6 +59,7 @@ final class Server {
     private var unconfirmed: [UInt32: [Int]] = [:]
     private var jpegQuality = 55
     private var origin = (x: 0, y: 0)                    // coin de la zone zoomee
+    private var lastCrop = (w: 0, h: 0)
     private var gotCommand = false
     private var lastHint = Date.distantPast
     // position du curseur, de 0 a 1 (remplacee en mode essai)
@@ -146,8 +147,14 @@ final class Server {
             cropW = min(f.width, base.w)           // 1 pixel 3DS = 1 point du Mac
             cropH = min(f.height, base.h)
         }
-        // la zone ne bouge que lorsque le curseur approche du bord
+        // nouveau niveau de zoom : on centre sur le curseur ; ensuite la zone
+        // ne bouge que lorsque le curseur approche du bord
         let c = cursor()
+        if lastCrop != (cropW, cropH) {
+            lastCrop = (cropW, cropH)
+            origin = (max(0, min(f.width - cropW, Int(c.0 * Double(f.width)) - cropW / 2)),
+                      max(0, min(f.height - cropH, Int(c.1 * Double(f.height)) - cropH / 2)))
+        }
         func follow(_ old: Int, _ pos: Double, _ crop: Int, _ total: Int) -> Int {
             let p = Int(pos * Double(total)), margin = crop / 5
             var o = old

@@ -570,8 +570,9 @@ int main(void) {
     bool net = socBuf && socInit(socBuf, SOC_SIZE) == 0 && net_open() == 0;
     bool dec = decoder_init(&decMain) == 0 && decoder_init(&decHelp) == 0;
 
-    // 2e coeur : sur Old 3DS il faut reserver du temps sur le coeur systeme
-    if (R_SUCCEEDED(APT_SetAppCpuTimeLimit(80)))
+    // 2e coeur : sur Old 3DS il faut reserver du temps sur le coeur systeme.
+    // 60 % : le reste sert au Wi-Fi, qui tourne sur ce coeur.
+    if (R_SUCCEEDED(APT_SetAppCpuTimeLimit(60)))
         helpThread = threadCreate(help_thread, NULL, STACK, 0x2F, 1, false);
 
     const char *msg = !net ? "Erreur : Wi-Fi indisponible" : !dec ? "Erreur : memoire" : "";

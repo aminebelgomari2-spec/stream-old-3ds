@@ -167,11 +167,12 @@ final class Server {
         }
     }
 
-    private var hostName: [UInt8] {
+    // calcule une seule fois : Host.current() peut etre lent
+    private lazy var hostName: [UInt8] = {
         let name = (Host.current().localizedName ?? "Mac")
             .folding(options: .diacriticInsensitive, locale: nil)
         return Array(name.utf8.filter { $0 >= 32 && $0 < 127 }.prefix(30))
-    }
+    }()
 
     private func handle(_ p: [UInt8], _ from: sockaddr_in) {
         let type = p[2]
@@ -329,9 +330,11 @@ final class Server {
         }
 
         let l = layout(c.quality)
-        // deux moities des qu'il y a assez de blocs : une par coeur de la 3DS
+        // deux parts des qu'il y a assez de blocs : une par coeur de la 3DS
+        // (le 2e coeur n'est disponible qu'a 60 %, il en recoit donc moins)
+        let first = (blocks.count * 5 + 7) / 8
         let groups: [[Int]] = blocks.count > 12
-            ? [Array(blocks[0..<(blocks.count + 1) / 2]), Array(blocks[((blocks.count + 1) / 2)...])]
+            ? [Array(blocks[0..<first]), Array(blocks[first...])]
             : [blocks]
         var body: [UInt8] = le16(l.w) + le16(l.h) + [UInt8(l.scale), UInt8(groups.count), 0, 0]
         for g in groups {
